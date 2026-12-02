@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""
+aw22-audio-sync - 让后盖氛围灯跟随系统音频律动（TB522FU / AW22xxx）
+
+原理：
+  parec 抓取默认 sink 的 monitor（即"正在播放的声音"）→ 每帧算 RMS →
+  映射到 LED 亮度 → 写 /sys/class/leds/*rgb*/brightness
+
+为什么不用芯片的 7_aduio.bin：
+  芯片没有音频输入通路，厂商那个 "audio" 特效只是灯效模式；
+  真正的音频联动必须在主机侧算，然后实时改亮度。
+
+用法：
+  aw22-audio-sync                 # 默认 40ms 帧、增益 1.0
+  aw22-audio-sync --fps 25 --gain 2.0 --color FF8800
+  aw22-audio-sync --idle 8        # 静音时降到 8/255
+
+依赖：parec（PulseAudio/PipeWire 都提供）、python3
+"""
+
+import argparse
+import glob
+import os
+import struct
+import subprocess
+import sys
+import time
+
+RATE = 48000
+CHANNELS = 2
+SAMPLE_BYTES = 2  # s16le
+
+
+def find_led():
+    for pat in ("/sys/class/leds/*rgb*", "/sys/class/leds/*rear*", "/sys/class/leds/aw22xxx*"):
+        hits = glob.glob(pat)
+        if hits:
+            return hits[0]
+    return None
+
+
+def write_attr(led, name, value):
+    path = os.path.join(led, name)
+    if not os.path.exists(path):
+        return False
+    try:
+        with open(path, "w") as f:
+            f.write(str(value))
+        return True
+    except OSError:
+        return False
+
+
+def rms(frame):
+    n = len(frame) // SAMPLE_BYTES
+    if n == 0:
+        return 0.0
+    total = 0
+    for (s,) in struct.iter_unpack("<h", frame[:n * SAMPLE_BYTES]):
+        total += s * s
+    return (total / n) ** 0.5 / 32768.0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--fps", type=int, default=25)
+    ap.add_argument("--gain", type=float, default=1.0)
+    ap.add_argument("--idle", type=int, default=0, help="静音时的亮度")
+    ap.add_argument("--color", default="FFFFFF")
+    ap.add_argument("--led", default=None)
+    args = ap.parse_args()
+
+    led = args.led or find_led()
+    if not led:
+        sys.exit("未找到 AW22xxx LED 设备（/sys/class/leds/*rgb*）")
+
+    if args.color and len(args.color) == 6:
+        r = int(args.color[0:2], 16)
+        g = int(args.color[2:4], 16)
+        b = int(args.color[4:6], 16)
+        write_attr(led, "rgb", f"{r} {g} {b}")
+
+    frame_bytes = int(RATE / args.fps) * CHANNELS * SAMPLE_BYTES
+
+    cmd = ["parec", "--format=s16le", f"--rate={RATE}", f"--channels={CHANNELS}",
+           "--latency-msec=20"]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except FileNotFoundError:
+        sys.exit("找不到 parec：请安装 pulseaudio-utils 或 pipewire-pulse")
+
+    last = -1
+    try:
+        while True:
+            buf = proc.stdout.read(frame_bytes)
+            if not buf or len(buf) < frame_bytes:
+                break
+            level = min(1.0, rms(buf) * args.gain * 3.0)   # 3.0 是经验放大
+            bright = int(level * 255)
+            if bright < args.idle:
+                bright = args.idle
+            # 简单平滑，避免闪烁过猛
+            if last >= 0:
+                bright = int(last * 0.5 + bright * 0.5)
+            if bright != last:
+                write_attr(led, "brightness", bright)
+                last = bright
+    except KeyboardInterrupt:
+        pass
+    finally:
+        proc.terminate()
+        write_attr(led, "brightness", args.idle)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Lenovo Legion Y900 13" (TB522FU, "mojito") —— 面板/触摸/氛围灯 设备树片段
+ *
+ * 用法：把本文件 include 到 sm8750 板级 DTS（armada 的 qcom/sm8750-*.dts）里，
+ *      或直接复制节点到你的板级 DTS。
+ *
+ * 板级/PMIC 必须提供（本包不定义，缺了会 DT 解析失败）：
+ *   dsi0_out / dsi1_out     —— DSI 控制器 ports/port@1 的 endpoint label
+ *   vreg_l12b_1p8           —— 1.8V I/O
+ *   vreg_l4b_2p9            —— 2.9V VCI
+ *   vreg_l13b_1p8           —— 1.8V TVDD
+ *   vreg_l14b_3p0           —— 触摸 3.0V
+ *   wsa_swr_clk_data_pinctrl / _sleep、wsa_swr_master、lpass_wsa_macro —— SoC dtsi 提供
+ * 注意：上面 rail 名是按常见 SM8750 板推定，务必按实际 PMIC 配置核对。
+ *
+ * 注意：
+ *  1) 双 DSI 广播由 MSM host 实现，需要在 dsi0 控制器节点上确保：
+ *       qcom,dual-dsi-mode;
+ *       qcom,sync-dual-dsi;
+ *       qcom,master-dsi;        // dsi0 为 master
+ *     这三条在 sm8750.dtsi 里已有，无需重复，但要在板级确认没有被覆盖。
+ *  2) 面板驱动的 regulator 名字是硬编码的 vddio/vsp/vsn（见 panel-novatek-nt36536.c
+ *     的 novatek_supplies）。TB522FU 实际是 vddio 1.8V / vci 2.9V / tvdd 1.8V，
+ *     这里把 vci 接到 vsp、tvdd 接到 vsn 以复用驱动；若要语义正确，需给驱动加
+ *     per-panel supply 表（小改动，见 README 的"可选改动"）。
+ */
+
+&dsi0 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	panel@0 {
+		compatible = "boe,nt36536e";
+		reg = <0>;
+
+		reset-gpios = <&tlmm 29 GPIO_ACTIVE_LOW>;
+
+		vddio-supply = <&vreg_l12b_1p8>;   /* 1.8V  I/O */
+		vsp-supply   = <&vreg_l4b_2p9>;    /* 2.9V  VCI */
+		vsn-supply   = <&vreg_l13b_1p8>;   /* 1.8V  TVDD */
+
+		backlight = <&ktz8869_backlight>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi0_out>;
+			};
+		};
+
+		/* 第二链路：驱动通过 of_graph 的 port@1 找 dsi1 */
+		port@1 {
+			reg = <1>;
+			panel_in_secondary: endpoint {
+				remote-endpoint = <&dsi1_out>;
+			};
+		};
+	};
+};
+
+/* 触摸：NVT-ts-spi，I2C 之外的 SPI 挂载点（照搬 vendor DT 的 GPIO/中断） */
+&qupv3_se8_spi {
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "novatek,NVT-ts-spi";
+		reg = <0>;
+		spi-max-frequency = <9600000>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts-extended = <&tlmm 81 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 29 GPIO_ACTIVE_LOW>;
+
+		vdd-supply = <&vreg_l14b_3p0>;
+		iovdd-supply = <&vreg_l12b_1p8>;
+
+		/* novatek 私有参数表另存：见 board-facts/touch.dts */
+		status = "okay";
+	};
+};
+
+/*
+ * 音频：LPASS WSA macro -> WSA884x x2（SoundWire 功放）
+ * 机器驱动见 sm8750.c（compatible = qcom,sm8750-sndcard）
+ */
+&lpass_wsa_macro {
+	status = "okay";
+	#sound-dai-cells = <1>;
+	qcom,swr-wakeup-required;
+};
+
+sound: sound {
+	compatible = "qcom,tb522fu-sndcard";
+	model = "Lenovo Legion Y900 13";
+
+	/* 与 sm8750.c 的 of_parse_phandle 对应 */
+	qcom,wsa-macro = <&lpass_wsa_macro>;
+	qcom,wsa-codec = <&wsa884x_1>, <&wsa884x_2>;
+
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&wsa_swr_clk_data_pinctrl>;
+	pinctrl-1 = <&wsa_swr_clk_data_sleep>;
+
+	status = "okay";
+};
+
+/* 功放节点：sound-name-prefix 必须与 sm8750.c 里的 COMP_CODEC 名字一致 */
+&wsa_swr_master {
+	wsa884x_1: codec@02170220 {
+		compatible = "qcom,wsa884x";
+		reg = <0x02170220>;
+		sound-name-prefix = "wsa884x-1";
+		vdd-1p8-supply = <&vreg_l12b_1p8>;
+		vdd-io-supply = <&vreg_l12b_1p8>;
+		qcom,spkr-sd-n-gpio = <&tlmm 100 GPIO_ACTIVE_HIGH>;
+		#sound-dai-cells = <0>;
+		status = "okay";
+	};
+
+	wsa884x_2: codec@02170221 {
+		compatible = "qcom,wsa884x";
+		reg = <0x02170221>;
+		sound-name-prefix = "wsa884x-2";
+		vdd-1p8-supply = <&vreg_l12b_1p8>;
+		vdd-io-supply = <&vreg_l12b_1p8>;
+		qcom,spkr-sd-n-gpio = <&tlmm 101 GPIO_ACTIVE_HIGH>;
+		#sound-dai-cells = <0>;
+		status = "okay";
+	};
+};
+
+/*
+ * 背光：Kinetic KTZ8869（vendor DT 为 ktz,ktz8869a @ i2c 0x11，另有 ktz8869b）
+ * 上游没有 ktz8869 驱动；mainline 有 ktz8866（drivers/video/backlight/ktz8866.c），
+ * 寄存器族相近，可先加 compatible 复用，不兼容再按 .ko 反汇编补写。
+ * 该驱动需注册 backlight class 设备，才能被 drm_panel_of_backlight 找到。
+ */
+&i2c11 {
+	status = "okay";
+
+	ktz8869_backlight: backlight@11 {
+		compatible = "ktz,ktz8869a";
+		reg = <0x11>;
+		status = "okay";
+
+		/* 驱动 ktz8869-backlight.c */
+		kinetic,current-num-sinks = <6>;
+		kinetic,current-ramp-delay-ms = <128>;
+		kinetic,led-enable-ramp-delay-ms = <8>;
+		kinetic,enable-lcd-bias;
+
+		default-brightness-level = <1500>;
+	};
+};
+
+/* 后盖氛围灯：AW22xxx / I2C 16 / 0x6a */&i2c16 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	led-controller@6a {
+		compatible = "awinic,aw22xxx-led";
+		reg = <0x6a>;
+
+		reset-gpios = <&tlmm 29 GPIO_ACTIVE_LOW>;
+		interrupt-parent = <&tlmm>;
+		interrupts-extended = <&tlmm 176 IRQ_TYPE_EDGE_FALLING>;
+
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@0 {
+			reg = <0>;
+			label = "rgb:rear";
+			color = <LED_COLOR_ID_RGB>;
+			function = LED_FUNCTION_STATUS;
+			max-brightness = <255>;
+			default-brightness = <128>;
+			awinic,imax = <1>;
+		};
+	};
+};

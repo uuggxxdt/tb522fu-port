@@ -1,0 +1,19 @@
+[Unit]
+Description=Select WSA RX MUX to AIF1_PB (TB522FU speakers)
+After=sound.target
+ConditionPathExists=/proc/asound/cards
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# lpass-wsa-macro 的 RX mux 上电默认是 ZERO（断开），DAPM 不会自动接上。
+# 不选中 AIF1_PB 就没有声音——这是"声卡注册成功但静音"的根因。
+ExecStart=/bin/sh -c '\
+  for m in "WSA RX0 MUX" "WSA RX1 MUX"; do \
+    amixer -c 0 cset "name=$m" "AIF1_PB" || true; \
+  done'
+# 兼容 card 号变化的场景
+ExecStartPost=/bin/sh -c 'aplay -l | grep -i tb522fu || true'
+
+[Install]
+WantedBy=sound.target

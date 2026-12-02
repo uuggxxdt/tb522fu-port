@@ -1,0 +1,14 @@
+[Unit]
+Description=Rear ambient LED (AW22xxx) init for Lenovo Y900 13
+After=multi-user.target
+ConditionPathExists=/sys/class/leds
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# 开机默认：暖白色、中等亮度。按要求改 /etc/aw22-lights.conf
+EnvironmentFile=-/etc/aw22-lights.conf
+ExecStart=/usr/local/bin/aw22-lights --on --color ${AW22_COLOR:-FFFFFF} --brightness ${AW22_BRIGHTNESS:-128}
+
+[Install]
+WantedBy=multi-user.target

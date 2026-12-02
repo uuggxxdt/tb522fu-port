@@ -1,0 +1,84 @@
+#!/bin/sh
+# aw22-lights - 后盖氛围灯控制（TB522FU / ArmadaOS）
+#
+# 用法:
+#   aw22-lights --color FF8800 --brightness 200
+#   aw22-lights --effect breathing      (写入 effect 属性，需驱动支持)
+#   aw22-lights --off
+#   aw22-lights --status
+
+set -eu
+
+find_led() {
+	for d in /sys/class/leds/*rgb* /sys/class/leds/*rear* /sys/class/leds/aw22xxx*; do
+		[ -d "$d" ] && { echo "$d"; return 0; }
+	done
+	return 1
+}
+
+LED=$(find_led) || { echo "未找到 AW22xxx LED 设备" >&2; exit 1; }
+
+color=""
+bright=""
+effect=""
+power=""
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--color) color="$2"; shift 2 ;;
+	--brightness) bright="$2"; shift 2 ;;
+	--effect) effect="$2"; shift 2 ;;
+	--off) power=0; shift ;;
+	--on) power=1; shift ;;
+	--status)
+		echo "device: $LED"
+		[ -f "$LED/brightness" ] && echo "brightness: $(cat "$LED/brightness")"
+		[ -f "$LED/rgb" ] && echo "rgb: $(cat "$LED/rgb")"
+		[ -f "$LED/imax" ] && echo "imax: $(cat "$LED/imax")"
+		exit 0 ;;
+	*) echo "未知参数: $1" >&2; exit 1 ;;
+	esac
+done
+
+if [ -n "$power" ]; then
+	[ -f "$LED/hwen" ] && echo "$power" > "$LED/hwen"
+fi
+
+if [ -n "$bright" ]; then
+	echo "$bright" > "$LED/brightness"
+fi
+
+if [ -n "$color" ]; then
+	# FF8800 -> "255 136 0"
+	r=$(printf '%d' "0x$(echo "$color" | cut -c1-2)")
+	g=$(printf '%d' "0x$(echo "$color" | cut -c3-4)")
+	b=$(printf '%d' "0x$(echo "$color" | cut -c5-6)")
+	if [ -f "$LED/rgb" ]; then
+		echo "$r $g $b" > "$LED/rgb"
+	else
+		echo "驱动未暴露 rgb 属性，仅设置全局亮度" >&2
+	fi
+fi
+
+if [ -n "$effect" ]; then
+	if [ -f "$LED/effect" ]; then
+		echo "$effect" > "$LED/effect"
+	else
+		# 退化实现：用亮度阶梯模拟呼吸
+		echo "驱动无 effect 属性，使用亮度模拟" >&2
+		i=0
+		while [ $i -lt 3 ]; do
+			for v in 20 60 120 200 255 200 120 60; do
+				echo "$v" > "$LED/brightness"
+				sleep 0.08
+			done
+			i=$((i + 1))
+		done
+		echo "${bright:-128}" > "$LED/brightness"
+	fi
+fi
+
+if [ -z "$power$bright$color$effect" ]; then
+	echo "用法: aw22-lights [--color RRGGBB] [--brightness 0-255] [--effect NAME] [--on|--off] [--status]" >&2
+	exit 1
+fi

@@ -1,0 +1,13 @@
+[Unit]
+Description=Rear ambient LED audio sync (AW22xxx) for Lenovo Y900 13
+After=pipewire-pulse.service wireplumber.service
+
+[Service]
+Type=simple
+# 音量/频谱联动：跟随默认 sink 的 monitor
+ExecStart=/usr/local/bin/aw22-audio-sync --fps 25 --gain 1.5 --idle 4 --color FF8800
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
