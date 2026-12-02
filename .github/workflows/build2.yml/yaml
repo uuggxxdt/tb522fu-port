@@ -1,0 +1,28 @@
+name: build2
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  b:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: port}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc flex bison libssl-dev libelf-dev device-tree-compiler python3 clang lld llvm
+      - uses: actions/checkout@v4
+        with: {repository: armada-os/linux, ref: master, path: kernel, fetch-depth: 1}
+      - run: |
+          set +e
+          make -C kernel ARCH=arm64 LLVM=1 scripts
+          chmod +x port/build.sh
+          OUT="$PWD/out" KERNEL_SRC="$PWD/kernel" LLVM=1 bash -o pipefail -c './port/build.sh 2>&1 | tee build.log'
+          RC=$?
+          cd port && cp ../build.log build-failure.log
+          git config user.name ci
+          git config user.email ci@x
+          git add -f build-failure.log
+          git commit -m log || true
+          git push origin HEAD:main || true
+          exit $RC
