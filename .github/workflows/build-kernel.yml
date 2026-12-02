@@ -1,0 +1,61 @@
+name: build-tb522fu-kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: '内核基线分支/标签（默认 master）'
+        default: 'master'
+        required: false
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: 检出移植包
+        uses: actions/checkout@v4
+        with:
+          path: port
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc flex bison libssl-dev libelf-dev \
+            device-tree-compiler python3 cpio rsync clang lld llvm
+      - name: 检出内核
+        uses: actions/checkout@v4
+        with:
+          repository: armada-os/linux
+          ref: ${{ github.event.inputs.baseline || 'master' }}
+          path: kernel
+          fetch-depth: 1
+      - name: 基线检查
+        run: |
+          test -f kernel/drivers/gpu/drm/panel/panel-novatek-nt36536.c \
+            || { echo "::error::基线缺少面板驱动，baseline 改成 master 或 v7.3"; exit 1; }
+          echo "baseline OK"
+      - name: 构建
+        run: |
+          chmod +x port/build.sh
+          OUT="$GITHUB_WORKSPACE/out" KERNEL_SRC="$GITHUB_WORKSPACE/kernel" LLVM=1 \
+            bash -o pipefail -c './port/build.sh 2>&1 | tee "$GITHUB_WORKSPACE/build.log"'
+      - name: 收集产物
+        if: always()
+        run: |
+          mkdir -p out
+          cp kernel/arch/arm64/boot/Image out/ 2>/dev/null || true
+          tar -czf out/dtbs.tar.gz -C kernel arch/arm64/boot/dts 2>/dev/null || true
+          make -C kernel ARCH=arm64 LLVM=1 INSTALL_MOD_PATH="$PWD/modout" modules_install >/dev/null 2>&1 || true
+          [ -d modout ] && tar -czf out/modules.tar.gz -C modout . || true
+          cp build.log out/ 2>/dev/null || true
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tb522fu-kernel
+          path: out/
+          retention-days: 14
