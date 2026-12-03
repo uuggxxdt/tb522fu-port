@@ -1,0 +1,6 @@
+=== kshim build 2026-12-03T12:18:56+00:00 ===
+--- runner ---
+Linux runnervm0j63q 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+--- runtime log ---
+(no log)
+--- artifacts ---
