@@ -1,0 +1,48 @@
+name: ci4
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  b:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: port}
+      - name: deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc flex bison libssl-dev libelf-dev device-tree-compiler python3 clang lld llvm
+      - uses: actions/checkout@v4
+        with: {repository: armada-os/linux, ref: master, path: kernel, fetch-depth: 1}
+      - name: build kernel and dtb
+        run: |
+          set +e
+          sed -i 's/static const struct attribute \*aw22xxx_attrs/static struct attribute *aw22xxx_attrs/' port/leds-aw22xxx.c
+          cp port/tb522fu.dts kernel/arch/arm64/boot/dts/qcom/
+          grep -q 'tb522fu.dtb' kernel/arch/arm64/boot/dts/qcom/Makefile || \
+            echo 'dtb-$(CONFIG_ARCH_QCOM)	+= tb522fu.dtb' >> kernel/arch/arm64/boot/dts/qcom/Makefile
+          make -C kernel ARCH=arm64 LLVM=1 scripts
+          chmod +x port/build.sh
+          OUT="$PWD/out" KERNEL_SRC="$PWD/kernel" LLVM=1 bash -o pipefail -c './port/build.sh 2>&1 | tee build.log'
+          RC=$?
+          echo "BUILD_EXIT=$RC" | tee -a build.log
+          mkdir -p out
+          cp build.log out/
+          cp kernel/arch/arm64/boot/Image out/ 2>/dev/null
+          make -C kernel ARCH=arm64 LLVM=1 dtbs 2>&1 | tail -30
+          cp kernel/arch/arm64/boot/dts/qcom/tb522fu.dtb out/ 2>/dev/null
+          ls -la out
+          cd port && cp ../build.log build-failure.log
+          git config user.name ci
+          git config user.email ci@x
+          git add -f build-failure.log
+          git commit -m log || true
+          git push origin HEAD:main || true
+          exit $RC
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tb522fu-image
+          path: out/
+          retention-days: 14
