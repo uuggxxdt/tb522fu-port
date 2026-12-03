@@ -1,0 +1,101 @@
+name: kshim-build
+
+# 为 TB522FU 构建 kShimC 启动包（Android 基座 + Linux 载荷）
+#
+# 仓库根目录需上传（网页上传单文件上限 25MB，大文件已分卷）：
+#   tb522fu_android_defconfig
+#   tb522fu.dtb
+#   initramfs.cpio.gz
+#   stock-boot.img.aa .. .ae    （官方 96 MiB boot.img 分 5 卷）
+#   Image.aa .ab .ac            （我们的内核 52.75 MB 分 3 卷）
+#
+# 失败时把日志提交回仓库 build-log.txt，便于外部读取。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: repo}
+
+      - name: deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3 python3-pip \
+            gcc-arm-none-eabi libnewlib-arm-none-eabi device-tree-compiler \
+            e2fsprogs xxd file
+          pip3 install --break-system-packages avbtool || true
+
+      - name: checkout armadaos-freedom
+        uses: actions/checkout@v4
+        with:
+          repository: mydanyi/armadaos-freedom
+          path: src
+          fetch-depth: 1
+
+      - name: assemble large files
+        run: |
+          set -e
+          cd repo
+          test -f stock-boot.img.aa || { echo "::error::缺少 stock-boot 分卷"; exit 1; }
+          cat stock-boot.img.?? > ../stock-boot.img
+          test -f Image.aa || { echo "::error::缺少 Image 分卷"; exit 1; }
+          cat Image.?? > ../Image
+          ls -l ../stock-boot.img ../Image
+
+          echo "--- 校验魔数 ---"
+          head -c8 ../stock-boot.img | xxd
+          head -c8 ../Image | xxd
+
+      - name: show dependencies doc
+        run: |
+          P=src/devices/lenovo-tb323fu/boot/kshim-success-source
+          echo "--- 目录 ---"; ls -la $P || true
+          echo "--- DEPENDENCIES.md ---"; cat $P/DEPENDENCIES.md || echo "(无此文件)"
+          echo "--- configs ---"; ls $P/configs || true
+          echo "--- tools ---"; ls $P/tools || true
+
+      - name: build runtime
+        run: |
+          set +e
+          K=src/devices/lenovo-tb323fu/boot/kshim-success-source
+          cp repo/tb522fu_android_defconfig $K/configs/ 2>/dev/null
+          cd $K
+          python3 tools/build_runtime.py --config configs/tb522fu_android_defconfig \
+            --out "$GITHUB_WORKSPACE/rt" > "$GITHUB_WORKSPACE/rt.log" 2>&1
+          echo "RC=$?" | tee -a "$GITHUB_WORKSPACE/rt.log"
+          tail -40 "$GITHUB_WORKSPACE/rt.log"
+          ls -l "$GITHUB_WORKSPACE/rt" 2>/dev/null || echo "(无产物)"
+
+      - name: collect log
+        if: always()
+        run: |
+          cd repo
+          {
+            echo "=== kshim build $(date -Is) ==="
+            echo "--- runner ---"; uname -a
+            echo "--- runtime log ---"; tail -120 "$GITHUB_WORKSPACE/rt.log" 2>/dev/null || echo "(no log)"
+            echo "--- artifacts ---"; ls -l "$GITHUB_WORKSPACE/rt" 2>/dev/null || true
+          } > build-log.txt
+          git config user.name ci
+          git config user.email ci@x
+          git add -f build-log.txt
+          git commit -m "ci: kshim log" || true
+          git push origin HEAD:main || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kshim-out
+          path: |
+            rt/
+            rt.log
+            repo/build-log.txt
+          retention-days: 14
